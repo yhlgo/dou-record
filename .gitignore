@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+*.pyc
+state.json
+capture_preview.png
+ocr_preview.png
