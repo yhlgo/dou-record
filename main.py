@@ -300,6 +300,8 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
     print("开始连续监控，按 Ctrl+C 停止。")
     last_snapshot = None
     last_record = None
+    prev_zones: dict[str, Counter] = {}
+    cleared: dict[str, bool] = {}
     try:
         while True:
             img = capture.grab()
@@ -317,9 +319,23 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                     ranks = sort_ranks_desc(ranks)
                     my_hand_ranks = ranks
                 if key in ("plays_left", "plays_right"):
-                    acc = players_played.setdefault(key, {})
-                    for rk, c in Counter(ranks).items():
-                        acc[rk] = max(acc.get(rk, 0), c)
+                    cur = Counter(ranks)
+                    if not cur:
+                        # 出牌区清空 → 下一手将重新累计
+                        cleared[key] = True
+                        prev_zones[key] = Counter()
+                    else:
+                        acc = players_played.setdefault(key, {})
+                        if cleared.get(key):
+                            # 新手：整手累加
+                            for rk, c in cur.items():
+                                acc[rk] = acc.get(rk, 0) + c
+                            cleared[key] = False
+                        else:
+                            # 同一手内：只累加相对上一帧新增的
+                            for rk, c in (cur - prev_zones.get(key, Counter())).items():
+                                acc[rk] = acc.get(rk, 0) + c
+                        prev_zones[key] = cur
                 zone_ranks[key] = ranks
 
             # 所有牌区均为空 → 视作换局/结束，自动重置
@@ -332,6 +348,8 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                 save_state(cfg["state"]["file"], deck, players_played, meta)
                 last_snapshot = None
                 last_record = None
+                prev_zones = {}
+                cleared = {}
                 clear()
                 print("（牌区均为空，已自动重置，等待新一局）")
                 time.sleep(interval)
