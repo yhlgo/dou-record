@@ -85,29 +85,64 @@ def render_players_played(players_played, pos_initial, initial_hand=None, my_pla
     table.add_column("合计已出", justify="center", style="bold")
     table.add_column("剩余", justify="center", style="bold")
 
+    blank = [""] * (len(RANKS_DESC) + 3)
+
     # 对手总牌（第一行）= 总张数 - 我初始手牌（对手开局合计持有）
     init_cnt = Counter(initial_hand or [])
     total_vals = [TOTAL_PER_RANK[rank] - init_cnt.get(rank, 0) for rank in RANKS_DESC]
     table.add_row("对手总牌", *[str(v) for v in total_vals], "-", str(sum(total_vals)))
 
+    table.add_row(*blank)
+
     # 对手剩余
     remain_row = [str(others[rank]) if rank in others else "-" for rank in RANKS_DESC]
     table.add_row("对手剩余", *remain_row, "-", str(sum(others.values())))
 
-    blank = [""] * (len(RANKS_DESC) + 3)
     table.add_row(*blank)
 
-    entries = [
-        ("左边玩家", left, pos_initial.get("dizhu_left", 17)),
-        ("右边玩家", right, pos_initial.get("dizhu_right", 17)),
-    ]
+    left_init = pos_initial.get("dizhu_left", 17)
+    right_init = pos_initial.get("dizhu_right", 17)
+    left_rem = max(0, left_init - sum(left.values()))
+    right_rem = max(0, right_init - sum(right.values()))
+    total_rem = left_rem + right_rem
 
-    for label, cnt, ref in entries:
+    left_pred: dict[str, str] = {}
+    right_pred: dict[str, str] = {}
+    for rank in RANKS_DESC:
+        n = others.get(rank, 0)
+        if n <= 0:
+            continue
+        if left_rem == 0:
+            p_left = 0
+        elif right_rem == 0:
+            p_left = 100
+        elif left.get(rank, 0) > 0 and right.get(rank, 0) == 0:
+            # 左边出过该点数：出得越多，剩余越可能在右边
+            lp_cnt = left.get(rank, 0)
+            p_left = 100 - min(90, 70 + (lp_cnt - 1) * 10)
+        elif right.get(rank, 0) > 0 and left.get(rank, 0) == 0:
+            # 右边出过该点数：出得越多，剩余越可能在左边
+            rp_cnt = right.get(rank, 0)
+            p_left = min(90, 70 + (rp_cnt - 1) * 10)
+        else:
+            p_left = 50
+        left_pred[rank] = f"{n}x{p_left // 10}" if p_left > 50 else "x"
+        right_pred[rank] = f"{n}x{(100 - p_left) // 10}" if (100 - p_left) > 50 else "x"
+
+    entries = (
+        ("左边玩家", left, left_init, left_pred, left_rem),
+        ("右边玩家", right, right_init, right_pred, right_rem),
+    )
+
+    for label, cnt, init, pred, rem in entries:
         row = [str(cnt[rank]) if cnt.get(rank) else "-" for rank in RANKS_DESC]
         played_total = sum(cnt.values())
-        remaining = max(0, ref - played_total)
-        label_disp = f"{label}（地主）" if ref == 20 else label
-        table.add_row(label_disp, *row, str(played_total), str(remaining))
+        label_disp = f"{label}已出（地主）" if init == 20 else f"{label}已出"
+        table.add_row(label_disp, *row, str(played_total), str(rem))
+
+    for label, cnt, init, pred, rem in entries:
+        pred_row = [pred[rank] if rank in pred else "-" for rank in RANKS_DESC]
+        table.add_row(f"{label}余牌预测", *pred_row, "-", str(rem))
 
     table.add_row(*blank)
     table.add_row(*blank)
