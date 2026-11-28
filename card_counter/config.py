@@ -10,7 +10,20 @@ DEFAULT_CONFIG: dict = {
     "window": {"title": ""},
     "capture": {"x": None, "y": None, "width": None, "height": None},
     "monitor": {"interval": 1.0, "confirm_frames": 2},
-    "ocr": {"scale": 2.0, "threshold": 0.5},
+    "matcher": {
+        "templates_dir": "templates",
+        "threshold": 0.7,
+        "nms_iou": 0.3,
+        "scales": [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.7, 1.8, 1.9, 2.0],
+    },
+    "regions": {
+        "my_hand": {"left": 0.15, "top": 0.70, "width": 0.70, "height": 0.25},
+        "plays_left": {"left": 0.03, "top": 0.30, "width": 0.42, "height": 0.30},
+        "plays_right": {"left": 0.55, "top": 0.30, "width": 0.42, "height": 0.30},
+        "bottom": {"left": 0.38, "top": 0.03, "width": 0.24, "height": 0.15},
+        "dizhu_left": {"left": 0.02, "top": 0.30, "width": 0.12, "height": 0.10},
+        "dizhu_right": {"left": 0.86, "top": 0.30, "width": 0.12, "height": 0.10},
+    },
     "state": {"file": "state.json"},
 }
 

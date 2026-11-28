@@ -4,3 +4,8 @@ __pycache__/
 state.json
 capture_preview.png
 ocr_preview.png
+match_preview.png
+*_region.png
+*_zoom.png
+_c_*.png
+_dz_*.png

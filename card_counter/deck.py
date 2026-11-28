@@ -20,6 +20,16 @@ def all_ranks() -> list[str]:
     return RANKS + JOKERS
 
 
+# 从大到小的点数顺序：大王, 小王, 2, A, K, Q, J, 10, ..., 3
+RANKS_DESC = list(reversed(all_ranks()))
+_RANK_ORDER_DESC = {rank: i for i, rank in enumerate(RANKS_DESC)}
+
+
+def sort_ranks_desc(ranks: list[str]) -> list[str]:
+    """按牌的大小从大到小排序。"""
+    return sorted(ranks, key=lambda r: _RANK_ORDER_DESC.get(r, len(RANKS_DESC)))
+
+
 class Deck:
     """维护已出牌数量并计算剩余牌。"""
 

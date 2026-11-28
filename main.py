@@ -2,8 +2,10 @@
 """斗地主记牌器命令行入口。
 
 用法示例：
+    python main.py template                # 采集牌面模板（GUI 框选）
+    python main.py pick                    # 框选 4 个识别区域（手牌/左出牌/右出牌/底牌）
     python main.py calibrate --list        # 列出可见窗口
-    python main.py calibrate --title 欢乐   # 按标题定位窗口并预览 OCR
+    python main.py calibrate --title 欢乐   # 按标题定位窗口并预览匹配结果
     python main.py calibrate --region 100 200 400 300   # 手动指定截图区域
     python main.py run                     # 开始连续监控记牌
     python main.py status                  # 查看当前剩余牌
@@ -18,9 +20,9 @@ import argparse
 import sys
 
 from card_counter.config import load_config, save_config
-from card_counter.deck import Deck
+from card_counter.deck import Deck, all_ranks, sort_ranks_desc
 from card_counter.display import render_deck
-from card_counter.state import load_deck, save_deck
+from card_counter.state import load_deck, save_deck, save_state
 
 
 # ---------------------------------------------------------------- 命令实现
@@ -32,8 +34,8 @@ def cmd_status(args: argparse.Namespace, cfg: dict) -> None:
 
 def cmd_reset(args: argparse.Namespace, cfg: dict) -> None:
     deck = Deck()
-    save_deck(cfg["state"]["file"], deck)
-    print("已重置，54 张牌全部回到未出状态。")
+    save_state(cfg["state"]["file"], deck, {}, {"dizhu": None, "in_game": False, "history": []})
+    print("已重置：牌堆、地主、对局状态全部清零。")
 
 
 def cmd_mark(args: argparse.Namespace, cfg: dict) -> None:
@@ -58,6 +60,18 @@ def cmd_unmark(args: argparse.Namespace, cfg: dict) -> None:
             sys.exit(1)
     save_deck(cfg["state"]["file"], deck)
     render_deck(deck)
+
+
+def cmd_pick(args: argparse.Namespace, cfg: dict) -> None:
+    from card_counter.capture import Capture
+    from card_counter.regions import pick_regions
+
+    capture = Capture(cfg)
+    img = capture.grab()
+    print("请在弹出的窗口中依次框选 4 个区域：")
+    cfg["regions"] = pick_regions(img, cfg.get("regions", {}))
+    save_config(args.config, cfg)
+    print("已更新 config.yaml 的 regions 段。")
 
 
 def cmd_calibrate(args: argparse.Namespace, cfg: dict) -> None:
@@ -91,57 +105,340 @@ def cmd_calibrate(args: argparse.Namespace, cfg: dict) -> None:
 
     save_config(args.config, cfg)
 
-    # 抓一帧并预览 OCR
+    # 抓一帧并用模板匹配预览
     import cv2
 
-    from card_counter.recognizer import Recognizer
+    from card_counter.matcher import Matcher
 
     capture = Capture(cfg)
-    recognizer = Recognizer(cfg)
     img = capture.grab()
-
-    annotated, detections = recognizer.debug(img)
     cv2.imwrite("capture_preview.png", img)
-    cv2.imwrite("ocr_preview.png", annotated)
-    print("已保存截图：capture_preview.png、ocr_preview.png（含 OCR 标注框）")
+    print("已保存截图：capture_preview.png")
 
-    print("\nOCR 检测结果：")
-    if not detections:
-        print("  （未检测到文本）")
-    for box, text, score in detections:
-        flag = "✓" if score >= recognizer.threshold else "✗"
-        print(f"  [{flag}] {text!r}  置信度={score:.3f}")
+    matcher = Matcher(cfg)
+    missing = matcher.missing_templates()
+    if missing:
+        print(f"缺失模板：{' '.join(missing)}")
+        print("请先运行：python main.py template 采集模板")
+        return
 
-    ranks = recognizer.recognize(img)
-    print(f"识别到的点数：{ranks if ranks else '（无）'}")
-    print("\n提示：若识别不准确，可用 --region X Y W H 只框选牌桌区域后重新校准。")
+    from card_counter.regions import (
+        CARD_REGIONS,
+        DIZHU_REGIONS,
+        REGION_DEFS,
+        crop_region,
+        region_rect,
+    )
+
+    from collections import Counter
+
+    from card_counter.state import load_state, save_state
+
+    deck, players_played, meta = load_state(cfg["state"]["file"])
+    my_hand_ranks: list[str] = []
+
+    annotated = img.copy()
+    print(f"\n模板匹配结果（阈值 {matcher.threshold}）：")
+    found_any = False
+    for key, label in CARD_REGIONS:
+        frac = cfg["regions"].get(key)
+        if not frac:
+            continue
+        sub, ox, oy = crop_region(img, frac)
+        detections = matcher.detect(sub)
+        detections = sorted(detections, key=lambda d: d[2])  # 按 x 坐标从左到右
+        ranks = [r for r, *_ in detections]
+        if key == "my_hand":
+            ranks = sort_ranks_desc(ranks)
+            my_hand_ranks = ranks
+        if key in ("plays_left", "plays_right"):
+            # 累计该出牌区已出的牌（取历史最大，避免重复计数）
+            acc = players_played.setdefault(key, {})
+            for rk, c in Counter(ranks).items():
+                acc[rk] = max(acc.get(rk, 0), c)
+        found_any = found_any or bool(detections)
+        print(f"  [{label}] {ranks if ranks else '（无）'}")
+        for rank, score, dx, dy, tw, th in detections:
+            cv2.rectangle(
+                annotated, (ox + dx, oy + dy), (ox + dx + tw, oy + dy + th),
+                (0, 255, 0), 2,
+            )
+            cv2.putText(
+                annotated, f"{rank} {score:.2f}", (ox + dx, max(oy + dy - 6, 12)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2,
+            )
+
+    # 地主：确定后保存状态，不每帧重判
+    saved_dizhu = meta.get("dizhu")
+    if saved_dizhu:
+        print(f"\n地主（已保存）：{saved_dizhu}")
+        pos_initial = {
+            "dizhu_left": 20 if saved_dizhu == "left" else 17,
+            "dizhu_right": 20 if saved_dizhu == "right" else 17,
+        }
+    else:
+        print("\n地主未确定，尝试识别（需开局剩余 17/20）：")
+        pos_initial = {}
+        has_num_tmpl = "20" in matcher.templates or "17" in matcher.templates
+        if not has_num_tmpl:
+            print("  （未采集 17/20 数字模板，跳过；可运行 python main.py template 补采）")
+        else:
+            for key, label in DIZHU_REGIONS:
+                frac = cfg["regions"].get(key)
+                if not frac:
+                    continue
+                sub, ox, oy = crop_region(img, frac)
+                n = matcher.read_initial_count(sub)
+                if n is not None:
+                    pos_initial[key] = n
+                    role = "地主" if n == 20 else "农民"
+                    print(f"  {label}：{n} 张（{role}）")
+                    x, y, rw, rh = region_rect(img, frac)
+                    cv2.rectangle(annotated, (x, y), (x + rw, y + rh), (0, 0, 255), 2)
+                    cv2.putText(annotated, f"{n}", (x + 2, max(y + 16, 16)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+                else:
+                    print(f"  {label}：未识别到 17/20")
+        my_count = len(my_hand_ranks)
+        if my_count:
+            my_role = "地主" if my_count >= 20 else "农民"
+            print(f"  我：{my_count} 张（{my_role}，手牌区识别）")
+        # 综合判定地主并保存（确定后不再重判）
+        if pos_initial.get("dizhu_left") == 20:
+            meta["dizhu"] = "left"
+        elif pos_initial.get("dizhu_right") == 20:
+            meta["dizhu"] = "right"
+        elif my_count >= 20:
+            meta["dizhu"] = "self"
+        if meta["dizhu"]:
+            print(f"  → 地主已确定并保存：{meta['dizhu']}")
+
+    # 出牌区有任何变化 → 记录为对局中
+    has_play = bool(players_played.get("plays_left")) or bool(players_played.get("plays_right"))
+    if has_play and not meta.get("in_game"):
+        meta["in_game"] = True
+        print("\n检测到出牌，标记为对局中")
+
+    for key, label in REGION_DEFS:
+        frac = cfg["regions"].get(key)
+        if frac:
+            x, y, rw, rh = region_rect(img, frac)
+            cv2.rectangle(annotated, (x, y), (x + rw, y + rh), (0, 200, 255), 1)
+
+    # 剩余张数（按已出牌推算：初始张数 - 累计已出）
+    print("\n剩余张数（按已出牌推算）：")
+    for key, label, dz_key in (
+        ("plays_left", "左边玩家", "dizhu_left"),
+        ("plays_right", "右边玩家", "dizhu_right"),
+    ):
+        acc = players_played.get(key, {})
+        played_total = sum(acc.values())
+        initial = pos_initial.get(dz_key, 17)
+        remaining = max(0, initial - played_total)
+        role = "地主" if initial == 20 else "农民"
+        print(f"  {label}：剩 {remaining} 张（{role}，已出 {played_total}）")
+    print(f"  我：剩 {len(my_hand_ranks)} 张（手牌区识别）")
+
+    print("\n已出牌（横向）：\n")
+    render_players_played(players_played)
+
+    if meta.get("dizhu") and not meta.get("my_initial") and my_hand_ranks:
+        meta["my_initial"] = list(my_hand_ranks)
+    base_hand = meta.get("my_initial") or my_hand_ranks
+
+    from card_counter.display import render_others_remaining, render_players_played
+
+    print("\n另外两家剩余牌（横向）：\n")
+    render_others_remaining(base_hand, players_played)
+
+    save_state(cfg["state"]["file"], deck, players_played, meta)
+
+    cv2.imwrite("match_preview.png", annotated)
+    if found_any:
+        print("已保存匹配标注图：match_preview.png")
+
+
+def cmd_template(args: argparse.Namespace, cfg: dict) -> None:
+    from card_counter.capture import Capture
+    from card_counter.collector import collect_templates
+
+    capture = Capture(cfg)
+    img = capture.grab()
+    out_dir = cfg["matcher"]["templates_dir"]
+    print("请在弹出的窗口中依次框选各点数牌面：")
+    count = collect_templates(img, out_dir)
+    print(f"\n已采集 {count} 个模板，保存到 {out_dir}/")
 
 
 def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
+    import os
+    import time
+    from collections import Counter
+
     from card_counter.capture import Capture
-    from card_counter.monitor import Monitor
-    from card_counter.recognizer import Recognizer
+    from card_counter.display import others_remaining_dict, render_others_remaining, render_players_played
+    from card_counter.matcher import Matcher
+    from card_counter.regions import CARD_REGIONS, DIZHU_REGIONS, crop_region
+    from card_counter.state import load_state
 
-    deck = load_deck(cfg["state"]["file"])
+    deck, players_played, meta = load_state(cfg["state"]["file"])
     capture = Capture(cfg)
-    recognizer = Recognizer(cfg)
+    matcher = Matcher(cfg)
+    interval = float(cfg["monitor"]["interval"])
 
-    def on_update(newly: list[str]) -> None:
-        save_deck(cfg["state"]["file"], deck)
-        print(f"\n[记牌] 新出：{' '.join(newly)}")
-        render_deck(deck)
+    def clear() -> None:
+        os.system("cls" if os.name == "nt" else "clear")
 
-    monitor = Monitor(capture, recognizer, deck, cfg, on_update=on_update)
+    def snapshot_of(zone_ranks, my_hand_ranks, pos_initial):
+        return (
+            tuple(my_hand_ranks),
+            tuple(zone_ranks.get("plays_left", [])),
+            tuple(zone_ranks.get("plays_right", [])),
+            tuple(zone_ranks.get("bottom", [])),
+            meta.get("dizhu"),
+            tuple(sorted(pos_initial.items())),
+            tuple(
+                tuple(sorted((players_played.get(k) or {}).items()))
+                for k in ("plays_left", "plays_right")
+            ),
+        )
 
-    print("开始连续监控，按 Ctrl+C 停止。当前牌局：")
-    render_deck(deck)
+    print("开始连续监控，按 Ctrl+C 停止。")
+    last_snapshot = None
+    last_record = None
     try:
-        monitor.run()
+        while True:
+            img = capture.grab()
+            zone_ranks: dict[str, list[str]] = {}
+            my_hand_ranks: list[str] = []
+            for key, label in CARD_REGIONS:
+                frac = cfg["regions"].get(key)
+                if not frac:
+                    continue
+                sub, ox, oy = crop_region(img, frac)
+                detections = matcher.detect(sub)
+                detections = sorted(detections, key=lambda d: d[2])
+                ranks = [r for r, *_ in detections]
+                if key == "my_hand":
+                    ranks = sort_ranks_desc(ranks)
+                    my_hand_ranks = ranks
+                if key in ("plays_left", "plays_right"):
+                    acc = players_played.setdefault(key, {})
+                    for rk, c in Counter(ranks).items():
+                        acc[rk] = max(acc.get(rk, 0), c)
+                zone_ranks[key] = ranks
+
+            # 所有牌区均为空 → 视作换局/结束，自动重置
+            if all(not zone_ranks.get(key) for key, _ in CARD_REGIONS):
+                from card_counter.deck import Deck
+
+                deck = Deck()
+                players_played = {}
+                meta = {"dizhu": None, "in_game": False, "history": [], "my_initial": None}
+                save_state(cfg["state"]["file"], deck, players_played, meta)
+                last_snapshot = None
+                last_record = None
+                clear()
+                print("（牌区均为空，已自动重置，等待新一局）")
+                time.sleep(interval)
+                continue
+
+            saved_dizhu = meta.get("dizhu")
+            if saved_dizhu:
+                pos_initial = {
+                    "dizhu_left": 20 if saved_dizhu == "left" else 17,
+                    "dizhu_right": 20 if saved_dizhu == "right" else 17,
+                }
+            else:
+                pos_initial = {}
+                if "20" in matcher.templates or "17" in matcher.templates:
+                    for key, label in DIZHU_REGIONS:
+                        frac = cfg["regions"].get(key)
+                        if not frac:
+                            continue
+                        sub, ox, oy = crop_region(img, frac)
+                        n = matcher.read_initial_count(sub)
+                        if n is not None:
+                            pos_initial[key] = n
+                my_count = len(my_hand_ranks)
+                if pos_initial.get("dizhu_left") == 20:
+                    meta["dizhu"] = "left"
+                elif pos_initial.get("dizhu_right") == 20:
+                    meta["dizhu"] = "right"
+                elif my_count >= 20:
+                    meta["dizhu"] = "self"
+
+            if players_played.get("plays_left") or players_played.get("plays_right"):
+                meta["in_game"] = True
+
+            snapshot = snapshot_of(zone_ranks, my_hand_ranks, pos_initial)
+            if snapshot == last_snapshot:
+                time.sleep(interval)
+                continue
+            last_snapshot = snapshot
+
+            if meta.get("dizhu") and not meta.get("my_initial") and my_hand_ranks:
+                meta["my_initial"] = list(my_hand_ranks)
+            base_hand = meta.get("my_initial") or my_hand_ranks
+
+            # 从识别到地主开始记录；内容（手牌+对手剩余）与上一条完全相同则不重复记
+            if meta.get("dizhu"):
+                record = {
+                    "my_hand": list(my_hand_ranks),
+                    "others": others_remaining_dict(base_hand, players_played),
+                }
+                if record != last_record:
+                    last_record = record
+                    meta["history"].append(record)
+            save_state(cfg["state"]["file"], deck, players_played, meta)
+
+            clear()
+            print("========== 实时识别（Ctrl+C 停止）==========")
+            print(f"\n模板匹配结果（阈值 {matcher.threshold}）：")
+            for key, label in CARD_REGIONS:
+                ranks = zone_ranks.get(key, [])
+                print(f"  [{label}] {ranks if ranks else '（无）'}")
+
+            if saved_dizhu:
+                print(f"\n地主（已保存）：{saved_dizhu}")
+            elif meta.get("dizhu"):
+                print(f"\n地主（已确定）：{meta['dizhu']}")
+            else:
+                print("\n地主未确定，尝试识别（需开局剩余 17/20）：")
+                for key, label in DIZHU_REGIONS:
+                    n = pos_initial.get(key)
+                    if n is not None:
+                        role = "地主" if n == 20 else "农民"
+                        print(f"  {label}：{n} 张（{role}）")
+                    else:
+                        print(f"  {label}：未识别到 17/20")
+                if my_hand_ranks:
+                    print(f"  我：{len(my_hand_ranks)} 张（手牌区识别）")
+
+            print("\n剩余张数（按已出牌推算）：")
+            for key, label, dz_key in (
+                ("plays_left", "左边玩家", "dizhu_left"),
+                ("plays_right", "右边玩家", "dizhu_right"),
+            ):
+                acc = players_played.get(key, {})
+                played_total = sum(acc.values())
+                initial = pos_initial.get(dz_key, 17)
+                remaining = max(0, initial - played_total)
+                role = "地主" if initial == 20 else "农民"
+                print(f"  {label}：剩 {remaining} 张（{role}，已出 {played_total}）")
+            print(f"  我：剩 {len(my_hand_ranks)} 张（手牌区识别）")
+
+            print("\n已出牌（横向）：\n")
+            render_players_played(players_played)
+
+            print("\n另外两家剩余牌（横向）：\n")
+            render_others_remaining(base_hand, players_played)
+
+            time.sleep(interval)
     except KeyboardInterrupt:
         pass
     finally:
-        monitor.stop()
-        save_deck(cfg["state"]["file"], deck)
+        save_state(cfg["state"]["file"], deck, players_played, meta)
         print("\n已停止监控，状态已保存。")
 
 
@@ -149,7 +446,7 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="doudizhu", description="斗地主记牌器（CLI，截图 OCR 自动记牌）"
+        prog="doudizhu", description="斗地主记牌器（CLI，截图模板匹配自动记牌）"
     )
     parser.add_argument("--config", default="config.yaml", help="配置文件路径")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -166,7 +463,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_unmark.add_argument("ranks", nargs="+", help="要撤销的点数")
     p_unmark.set_defaults(func=cmd_unmark)
 
-    p_cal = sub.add_parser("calibrate", help="校准截图区域并预览 OCR")
+    p_cal = sub.add_parser("calibrate", help="校准截图区域并预览匹配结果")
     p_cal.add_argument("--list", action="store_true", help="列出所有可见窗口")
     p_cal.add_argument("--title", help="按标题子串定位游戏窗口")
     p_cal.add_argument(
@@ -174,6 +471,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_cal.add_argument("--full", action="store_true", help="使用全屏截图")
     p_cal.set_defaults(func=cmd_calibrate)
+
+    sub.add_parser("pick", help="框选 4 个识别区域").set_defaults(func=cmd_pick)
+
+    sub.add_parser("template", help="采集牌面模板（GUI 框选）").set_defaults(func=cmd_template)
 
     sub.add_parser("run", help="开始连续监控记牌").set_defaults(func=cmd_run)
 

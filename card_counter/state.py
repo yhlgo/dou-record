@@ -30,3 +30,38 @@ def load_deck(path: str) -> Deck:
 def save_deck(path: str, deck: Deck) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump({"played": deck.played}, f, ensure_ascii=False, indent=2)
+
+
+def load_state(path: str) -> tuple[Deck, dict[str, dict[str, int]], dict]:
+    """读取牌堆、各玩家已出牌累计，以及地主/对局状态。"""
+    deck = Deck()
+    players_played: dict[str, dict[str, int]] = {}
+    meta = {"dizhu": None, "in_game": False, "history": [], "my_initial": None}
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for rank, count in data.get("played", {}).items():
+            if str(rank) in deck.played:
+                deck.played[str(rank)] = int(count)
+        for pos, counts in (data.get("players_played", {}) or {}).items():
+            players_played[str(pos)] = {str(r): int(c) for r, c in counts.items()}
+        meta["dizhu"] = data.get("dizhu")
+        meta["in_game"] = bool(data.get("in_game", False))
+        meta["history"] = data.get("history", []) or []
+        meta["my_initial"] = data.get("my_initial")
+    return deck, players_played, meta
+
+
+def save_state(path: str, deck: Deck, players_played: dict[str, dict[str, int]], meta: dict) -> None:
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "played": deck.played,
+                "players_played": players_played,
+                "dizhu": meta.get("dizhu"),
+                "in_game": meta.get("in_game", False),
+                "history": meta.get("history", []),
+                "my_initial": meta.get("my_initial"),
+            },
+            f, ensure_ascii=False, indent=2,
+        )
