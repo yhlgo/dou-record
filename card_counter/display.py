@@ -67,43 +67,55 @@ def others_remaining_dict(initial_hand, players_played) -> dict[str, int]:
     return result
 
 
-def render_others_remaining(my_hand_ranks, players_played) -> None:
-    """横向展示另外两家（对手）已出的牌与剩余持有的牌。"""
-    from collections import Counter
-
-    opp: Counter = Counter()
-    for key in ("plays_left", "plays_right"):
-        opp.update(players_played.get(key, {}))
-    data = others_remaining_dict(my_hand_ranks, players_played)
-
-    table = Table(show_header=True, header_style="bold", box=None, padding=(0, 1))
-    table.add_column("", justify="left")
-    for rank in RANKS_DESC:
-        table.add_column(RANK_DISPLAY.get(rank, rank), justify="center")
-    table.add_column("合计", justify="center", style="bold")
-
-    played_row = [str(opp[rank]) if opp.get(rank) else "-" for rank in RANKS_DESC]
-    remain_row = [str(data[rank]) if rank in data else "-" for rank in RANKS_DESC]
-    table.add_row("对手已出", *played_row, str(sum(opp.values())))
-    table.add_row("对手剩余", *remain_row, str(sum(data.values())))
-    console.print(table)
-
-
-def render_players_played(players_played) -> None:
-    """横向展示左边玩家、右边玩家各自的已出牌（按点数张数）。"""
+def render_players_played(players_played, pos_initial, initial_hand=None, my_played=None, my_remaining=None) -> None:
+    """记牌器：前三行各家已出牌，最后一行为对手剩余。"""
     from collections import Counter
 
     left = Counter(players_played.get("plays_left", {}))
     right = Counter(players_played.get("plays_right", {}))
+    others = others_remaining_dict(initial_hand or [], players_played)
 
-    table = Table(show_header=True, header_style="bold", box=None, padding=(0, 1))
+    table = Table(
+        title="记牌器", title_style="bold", show_header=True,
+        header_style="bold", box=None, padding=(0, 1),
+    )
     table.add_column("", justify="left")
     for rank in RANKS_DESC:
         table.add_column(RANK_DISPLAY.get(rank, rank), justify="center")
-    table.add_column("合计", justify="center", style="bold")
+    table.add_column("合计已出", justify="center", style="bold")
+    table.add_column("剩余", justify="center", style="bold")
 
-    left_row = [str(left[rank]) if left.get(rank) else "-" for rank in RANKS_DESC]
-    right_row = [str(right[rank]) if right.get(rank) else "-" for rank in RANKS_DESC]
-    table.add_row("左边玩家", *left_row, str(sum(left.values())))
-    table.add_row("右边玩家", *right_row, str(sum(right.values())))
+    # 对手总牌（第一行）= 总张数 - 我初始手牌（对手开局合计持有）
+    init_cnt = Counter(initial_hand or [])
+    total_vals = [TOTAL_PER_RANK[rank] - init_cnt.get(rank, 0) for rank in RANKS_DESC]
+    table.add_row("对手总牌", *[str(v) for v in total_vals], "-", str(sum(total_vals)))
+
+    # 对手剩余
+    remain_row = [str(others[rank]) if rank in others else "-" for rank in RANKS_DESC]
+    table.add_row("对手剩余", *remain_row, "-", str(sum(others.values())))
+
+    blank = [""] * (len(RANKS_DESC) + 3)
+    table.add_row(*blank)
+
+    entries = [
+        ("左边玩家", left, pos_initial.get("dizhu_left", 17)),
+        ("右边玩家", right, pos_initial.get("dizhu_right", 17)),
+    ]
+
+    for label, cnt, ref in entries:
+        row = [str(cnt[rank]) if cnt.get(rank) else "-" for rank in RANKS_DESC]
+        played_total = sum(cnt.values())
+        remaining = max(0, ref - played_total)
+        label_disp = f"{label}（地主）" if ref == 20 else label
+        table.add_row(label_disp, *row, str(played_total), str(remaining))
+
+    table.add_row(*blank)
+    table.add_row(*blank)
+
+    if my_played is not None:
+        row = [str(my_played[rank]) if my_played.get(rank) else "-" for rank in RANKS_DESC]
+        played_total = sum(my_played.values())
+        remaining = my_remaining if my_remaining is not None else 0
+        table.add_row("我", *row, str(played_total), str(remaining))
+
     console.print(table)

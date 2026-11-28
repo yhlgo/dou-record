@@ -225,31 +225,25 @@ def cmd_calibrate(args: argparse.Namespace, cfg: dict) -> None:
             x, y, rw, rh = region_rect(img, frac)
             cv2.rectangle(annotated, (x, y), (x + rw, y + rh), (0, 200, 255), 1)
 
-    # 剩余张数（按已出牌推算：初始张数 - 累计已出）
-    print("\n剩余张数（按已出牌推算）：")
-    for key, label, dz_key in (
-        ("plays_left", "左边玩家", "dizhu_left"),
-        ("plays_right", "右边玩家", "dizhu_right"),
-    ):
-        acc = players_played.get(key, {})
-        played_total = sum(acc.values())
-        initial = pos_initial.get(dz_key, 17)
-        remaining = max(0, initial - played_total)
-        role = "地主" if initial == 20 else "农民"
-        print(f"  {label}：剩 {remaining} 张（{role}，已出 {played_total}）")
-    print(f"  我：剩 {len(my_hand_ranks)} 张（手牌区识别）")
-
-    print("\n已出牌（横向）：\n")
-    render_players_played(players_played)
-
     if meta.get("dizhu") and not meta.get("my_initial") and my_hand_ranks:
         meta["my_initial"] = list(my_hand_ranks)
     base_hand = meta.get("my_initial") or my_hand_ranks
 
-    from card_counter.display import render_others_remaining, render_players_played
+    my_played: Counter = Counter()
+    if meta.get("my_initial"):
+        init_c = Counter(meta["my_initial"])
+        cur_c = Counter(my_hand_ranks)
+        for rank in init_c:
+            diff = init_c[rank] - cur_c.get(rank, 0)
+            if diff > 0:
+                my_played[rank] = diff
 
-    print("\n另外两家剩余牌（横向）：\n")
-    render_others_remaining(base_hand, players_played)
+    from card_counter.display import render_players_played
+
+    print()
+    render_players_played(
+        players_played, pos_initial, base_hand, my_played, len(my_hand_ranks)
+    )
 
     save_state(cfg["state"]["file"], deck, players_played, meta)
 
@@ -276,7 +270,7 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
     from collections import Counter
 
     from card_counter.capture import Capture
-    from card_counter.display import others_remaining_dict, render_others_remaining, render_players_played
+    from card_counter.display import others_remaining_dict, render_players_played
     from card_counter.matcher import Matcher
     from card_counter.regions import CARD_REGIONS, DIZHU_REGIONS, crop_region
     from card_counter.state import load_state
@@ -415,24 +409,18 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                 if my_hand_ranks:
                     print(f"  我：{len(my_hand_ranks)} 张（手牌区识别）")
 
-            print("\n剩余张数（按已出牌推算）：")
-            for key, label, dz_key in (
-                ("plays_left", "左边玩家", "dizhu_left"),
-                ("plays_right", "右边玩家", "dizhu_right"),
-            ):
-                acc = players_played.get(key, {})
-                played_total = sum(acc.values())
-                initial = pos_initial.get(dz_key, 17)
-                remaining = max(0, initial - played_total)
-                role = "地主" if initial == 20 else "农民"
-                print(f"  {label}：剩 {remaining} 张（{role}，已出 {played_total}）")
-            print(f"  我：剩 {len(my_hand_ranks)} 张（手牌区识别）")
-
-            print("\n已出牌（横向）：\n")
-            render_players_played(players_played)
-
-            print("\n另外两家剩余牌（横向）：\n")
-            render_others_remaining(base_hand, players_played)
+            my_played: Counter = Counter()
+            if meta.get("my_initial"):
+                init_c = Counter(meta["my_initial"])
+                cur_c = Counter(my_hand_ranks)
+                for rank in init_c:
+                    diff = init_c[rank] - cur_c.get(rank, 0)
+                    if diff > 0:
+                        my_played[rank] = diff
+            print()
+            render_players_played(
+                players_played, pos_initial, base_hand, my_played, len(my_hand_ranks)
+            )
 
             time.sleep(interval)
     except KeyboardInterrupt:
