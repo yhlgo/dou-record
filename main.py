@@ -269,7 +269,9 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
     import time
     from collections import Counter
 
-    from card_counter.capture import Capture
+    import cv2
+
+    from card_counter.capture import Capture, FrameGrabber
     from card_counter.display import others_remaining_dict, render_players_played
     from card_counter.matcher import Matcher
     from card_counter.regions import CARD_REGIONS, DIZHU_REGIONS, crop_region
@@ -277,6 +279,8 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
 
     deck, players_played, meta = load_state(cfg["state"]["file"])
     capture = Capture(cfg)
+    grabber = FrameGrabber(capture, interval=0.1)
+    grabber.start()
     matcher = Matcher(cfg)
     interval = float(cfg["monitor"]["interval"])
 
@@ -297,14 +301,25 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
             ),
         )
 
+    def img_changed(a, b, thresh: float = 6.0) -> bool:
+        if a is None or b is None or a.shape != b.shape:
+            return True
+        return float(cv2.absdiff(a, b).mean()) > thresh
+
     print("开始连续监控，按 Ctrl+C 停止。")
     last_snapshot = None
     last_record = None
     prev_zones: dict[str, Counter] = {}
     cleared: dict[str, bool] = {}
+    last_crop: dict = {}
+    last_ranks: dict = {}
+    last_dizhu: dict = {}
     try:
         while True:
-            img = capture.grab()
+            img = grabber.latest()
+            if img is None:
+                time.sleep(0.05)
+                continue
             zone_ranks: dict[str, list[str]] = {}
             my_hand_ranks: list[str] = []
             for key, label in CARD_REGIONS:
@@ -312,9 +327,16 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                 if not frac:
                     continue
                 sub, ox, oy = crop_region(img, frac)
-                detections = matcher.detect(sub)
-                detections = sorted(detections, key=lambda d: d[2])
-                ranks = [r for r, *_ in detections]
+                # 帧差预筛只用于手牌区；出牌区/底牌区每帧识别，避免漏出牌
+                if key == "my_hand" and not img_changed(last_crop.get(key), sub):
+                    ranks = last_ranks.get(key, [])
+                else:
+                    detections = matcher.detect(sub)
+                    detections = sorted(detections, key=lambda d: d[2])
+                    ranks = [r for r, *_ in detections]
+                    if key == "my_hand":
+                        last_crop[key] = sub.copy()
+                        last_ranks[key] = ranks
                 if key == "my_hand":
                     ranks = sort_ranks_desc(ranks)
                     my_hand_ranks = ranks
@@ -350,6 +372,9 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                 last_record = None
                 prev_zones = {}
                 cleared = {}
+                last_crop = {}
+                last_ranks = {}
+                last_dizhu = {}
                 clear()
                 print("（牌区均为空，已自动重置，等待新一局）")
                 time.sleep(interval)
@@ -369,7 +394,12 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                         if not frac:
                             continue
                         sub, ox, oy = crop_region(img, frac)
-                        n = matcher.read_initial_count(sub)
+                        if img_changed(last_crop.get(key), sub):
+                            n = matcher.read_initial_count(sub)
+                            last_crop[key] = sub.copy()
+                            last_dizhu[key] = n
+                        else:
+                            n = last_dizhu.get(key)
                         if n is not None:
                             pos_initial[key] = n
                 my_count = len(my_hand_ranks)
@@ -444,6 +474,7 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
     except KeyboardInterrupt:
         pass
     finally:
+        grabber.stop()
         save_state(cfg["state"]["file"], deck, players_played, meta)
         print("\n已停止监控，状态已保存。")
 

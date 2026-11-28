@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+import threading
+import time
 
 import numpy as np
 from mss import mss
@@ -94,3 +96,43 @@ class Capture:
         shot = self._sct.grab(region)
         img = np.asarray(shot)  # BGRA
         return img[:, :, :3]  # 去掉 alpha 通道 -> BGR
+
+
+class FrameGrabber:
+    """后台线程持续抓帧，主线程取最新帧。
+
+    避免识别（模板匹配）耗时阻塞抓图，导致出牌画面变动被漏掉。
+    """
+
+    def __init__(self, capture: "Capture", interval: float = 0.1) -> None:
+        self.capture = capture
+        self.interval = interval
+        self._frame: np.ndarray | None = None
+        self._lock = threading.Lock()
+        self._running = False
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._running = True
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while self._running:
+            try:
+                frame = self.capture.grab()
+            except Exception:
+                frame = None
+            if frame is not None:
+                with self._lock:
+                    self._frame = frame
+            time.sleep(self.interval)
+
+    def latest(self) -> np.ndarray | None:
+        with self._lock:
+            return None if self._frame is None else self._frame.copy()
+
+    def stop(self) -> None:
+        self._running = False
+        if self._thread is not None:
+            self._thread.join(timeout=2)
