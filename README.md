@@ -25,10 +25,58 @@
 
 ## 安装
 
+`.venv` 是每个人本地建的虚拟环境，已在 `.gitignore` 里，不会提交，也拉不到别人的。克隆之后按下面几步建自己的：
+
 ```bat
+:: 1. 确认 Python（3.10+；Windows 安装时记得勾选 Add python.exe to PATH）
+python --version
+
+:: 2. 在仓库根目录建虚拟环境
 python -m venv .venv
-.venv\Scripts\pip.exe install -r requirements.txt
+
+:: 3. 用 venv 里的 python 升级 pip 并安装依赖（别用全局 pip，免得装到系统环境）
+.venv\Scripts\python.exe -m pip install --upgrade pip
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+:: 4. 自检：关键依赖都能导入即可
+.venv\Scripts\python.exe -c "import cv2, mss, win32gui, yaml, rich, numpy; print('deps ok', cv2.__version__)"
 ```
+
+之后所有命令都用 venv 里的解释器：
+
+```bat
+.venv\Scripts\python.exe main.py run
+```
+
+想省事也可以先激活，提示符前会出现 `(.venv)`，之后直接写 `python main.py ...`：
+
+```bat
+.venv\Scripts\activate
+```
+
+依赖说明（`requirements.txt`）：
+
+| 包 | 用途 |
+| --- | --- |
+| `mss` | 屏幕截图 |
+| `pywin32` | 查找游戏窗口、取窗口坐标 |
+| `opencv-python` | 模板匹配，以及 `pick` / `template` 的框选窗口（需完整版，不能是 headless） |
+| `numpy` | 匹配结果处理 |
+| `PyYAML` | 读写 `config.yaml` |
+| `rich` | 终端记牌器表格 |
+| `Pillow` | 目前代码未使用，历史遗留依赖，留着不影响运行 |
+
+浮层用的是标准库 `tkinter`，Windows 官方 Python 自带，无需 pip 安装。
+
+常见问题：
+
+- **`pick` / `template` 弹窗报 “The function is not implemented”**：装成了 `opencv-python-headless`。先卸再装完整版（两者共用 `cv2` 目录，必须按这个顺序）：
+  ```bat
+  .venv\Scripts\python.exe -m pip uninstall -y opencv-python-headless
+  .venv\Scripts\python.exe -m pip install -r requirements.txt
+  ```
+- **想重建环境**：直接删掉 `.venv` 目录，回到第 2 步。
+- **装完还跑不起来**：`config.yaml` 与 `templates/` 都不在仓库里，需要按「快速开始」跑 `calibrate` / `template` / `pick` 生成。
 
 ## 快速开始
 
