@@ -13,6 +13,7 @@ from .display import RANK_DISPLAY
 # 透明色键：浮层里这个颜色的像素会被抠掉，只剩表格线与文字可见
 KEY_COLOR = "#010203"
 BORDER_COLOR = "#8b93a1"
+BG_COLOR = "#f2f2f2"
 TEXT_COLOR = "#000000"
 RED_COLOR = "#ff0000"
 PRED_RED_CODE = 5  # 余牌预测概率码大于该值（>50%）显示红色
@@ -151,7 +152,11 @@ class Overlay:
         top = 3
         bottom = top + line_h * len(table)
 
-        self.canvas.create_rectangle(edges[0], top, edges[-1], bottom, outline=BORDER_COLOR, width=2)
+        # 浅色底铺满整个表格，盖住下面的游戏画面，保证黑色文字清晰
+        self.canvas.create_rectangle(
+            edges[0], top, edges[-1], bottom,
+            fill=BG_COLOR, outline=BORDER_COLOR, width=2,
+        )
         for i in range(1, len(table)):
             y = top + i * line_h
             self.canvas.create_line(edges[0], y, edges[-1], y, fill=BORDER_COLOR)
