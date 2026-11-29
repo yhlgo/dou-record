@@ -68,10 +68,14 @@ def cmd_pick(args: argparse.Namespace, cfg: dict) -> None:
 
     capture = Capture(cfg)
     img = capture.grab()
-    print("请在弹出的窗口中依次框选 4 个区域：")
-    cfg["regions"] = pick_regions(img, cfg.get("regions", {}))
+    print("请在弹出的窗口中依次框选 4 个牌区、2 个剩余张数区和记牌器浮层位置：")
+    picked = pick_regions(img, cfg.get("regions", {}))
+    overlay_rect = picked.pop("overlay", None)
+    cfg["regions"] = picked
+    if overlay_rect:
+        cfg.setdefault("overlay", {}).update(overlay_rect)
     save_config(args.config, cfg)
-    print("已更新 config.yaml 的 regions 段。")
+    print("已更新 config.yaml 的 regions 段" + ("与 overlay 段。" if overlay_rect else "。"))
 
 
 def cmd_calibrate(args: argparse.Namespace, cfg: dict) -> None:
@@ -322,6 +326,12 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
     matcher = Matcher(cfg)
     interval = float(cfg["monitor"]["interval"])
 
+    overlay = None
+    if cfg.get("overlay", {}).get("enabled"):
+        from card_counter.overlay import Overlay
+
+        overlay = Overlay(cfg, args.config)
+
     def clear() -> None:
         os.system("cls" if os.name == "nt" else "clear")
 
@@ -360,6 +370,8 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
     bomb_skip_seconds = 1.0
     try:
         while True:
+            if overlay:
+                overlay.pump()
             # 炸弹动画期间出牌区会反复重绘：跳过这 1 秒的帧，抓图线程照常采集，只是不识别
             if skip_frames_left > 0:
                 if not skip_announced:
@@ -581,15 +593,19 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                     if diff > 0:
                         my_played[rank] = diff
             print()
-            render_players_played(
+            rows = render_players_played(
                 players_played, pos_initial, base_hand, my_played, len(my_hand_ranks)
             )
+            if overlay:
+                overlay.update(rows)
 
             time.sleep(interval)
     except KeyboardInterrupt:
         pass
     finally:
         grabber.stop()
+        if overlay:
+            overlay.close()
         save_state(cfg["state"]["file"], deck, players_played, meta)
         print("\n已停止监控，状态已保存。")
 

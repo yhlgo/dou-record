@@ -67,44 +67,32 @@ def others_remaining_dict(initial_hand, players_played) -> dict[str, int]:
     return result
 
 
-def render_players_played(players_played, pos_initial, initial_hand=None, my_played=None, my_remaining=None) -> None:
-    """记牌器：前三行各家已出牌，最后一行为对手剩余。"""
+def build_played_rows(
+    players_played, pos_initial, initial_hand=None, my_played=None, my_remaining=None
+) -> list:
+    """构造记牌器行数据：每行 (标签, 各点数文本, 合计已出, 剩余)，None 表示空行。"""
     from collections import Counter
 
     left = Counter(players_played.get("plays_left", {}))
     right = Counter(players_played.get("plays_right", {}))
     others = others_remaining_dict(initial_hand or [], players_played)
-
-    table = Table(
-        title="记牌器", title_style="bold", show_header=True,
-        header_style="bold", box=None, padding=(0, 1),
-    )
-    table.add_column("", justify="left")
-    for rank in RANKS_DESC:
-        table.add_column(RANK_DISPLAY.get(rank, rank), justify="center")
-    table.add_column("合计已出", justify="center", style="bold")
-    table.add_column("剩余", justify="center", style="bold")
-
-    blank = [""] * (len(RANKS_DESC) + 3)
+    rows: list = []
 
     # 对手总牌（第一行）= 总张数 - 我初始手牌（对手开局合计持有）
     init_cnt = Counter(initial_hand or [])
-    total_vals = [TOTAL_PER_RANK[rank] - init_cnt.get(rank, 0) for rank in RANKS_DESC]
-    table.add_row("对手总牌", *[str(v) for v in total_vals], "-", str(sum(total_vals)))
-
-    table.add_row(*blank)
+    total_vals = [str(TOTAL_PER_RANK[rank] - init_cnt.get(rank, 0)) for rank in RANKS_DESC]
+    rows.append(("对手总牌", total_vals, "-", str(sum(TOTAL_PER_RANK[r] - init_cnt.get(r, 0) for r in RANKS_DESC))))
+    rows.append(None)
 
     # 对手剩余
     remain_row = [str(others[rank]) if rank in others else "-" for rank in RANKS_DESC]
-    table.add_row("对手剩余", *remain_row, "-", str(sum(others.values())))
-
-    table.add_row(*blank)
+    rows.append(("对手剩余", remain_row, "-", str(sum(others.values()))))
+    rows.append(None)
 
     left_init = pos_initial.get("dizhu_left", 17)
     right_init = pos_initial.get("dizhu_right", 17)
     left_rem = max(0, left_init - sum(left.values()))
     right_rem = max(0, right_init - sum(right.values()))
-    total_rem = left_rem + right_rem
 
     left_pred: dict[str, str] = {}
     right_pred: dict[str, str] = {}
@@ -138,19 +126,46 @@ def render_players_played(players_played, pos_initial, initial_hand=None, my_pla
         row = [str(cnt[rank]) if cnt.get(rank) else "-" for rank in RANKS_DESC]
         played_total = sum(cnt.values())
         label_disp = f"{label}已出（地主）" if init == 20 else f"{label}已出"
-        table.add_row(label_disp, *row, str(played_total), str(rem))
+        rows.append((label_disp, row, str(played_total), str(rem)))
 
     for label, cnt, init, pred, rem in entries:
         pred_row = [pred[rank] if rank in pred else "-" for rank in RANKS_DESC]
-        table.add_row(f"{label}余牌预测", *pred_row, "-", str(rem))
+        rows.append((f"{label}余牌预测", pred_row, "-", str(rem)))
 
-    table.add_row(*blank)
-    table.add_row(*blank)
+    rows.append(None)
+    rows.append(None)
 
     if my_played is not None:
         row = [str(my_played[rank]) if my_played.get(rank) else "-" for rank in RANKS_DESC]
         played_total = sum(my_played.values())
         remaining = my_remaining if my_remaining is not None else 0
-        table.add_row("我", *row, str(played_total), str(remaining))
+        rows.append(("我", row, str(played_total), str(remaining)))
+
+    return rows
+
+
+def render_players_played(players_played, pos_initial, initial_hand=None, my_played=None, my_remaining=None) -> list:
+    """记牌器：前三行各家已出牌，最后一行为对手剩余。返回行数据供画面浮层复用。"""
+    rows = build_played_rows(players_played, pos_initial, initial_hand, my_played, my_remaining)
+
+    table = Table(
+        title="记牌器", title_style="bold", show_header=True,
+        header_style="bold", box=None, padding=(0, 1),
+    )
+    table.add_column("", justify="left")
+    for rank in RANKS_DESC:
+        table.add_column(RANK_DISPLAY.get(rank, rank), justify="center")
+    table.add_column("合计已出", justify="center", style="bold")
+    table.add_column("剩余", justify="center", style="bold")
+
+    blank = [""] * (len(RANKS_DESC) + 3)
+    for row in rows:
+        if row is None:
+            table.add_row(*blank)
+        else:
+            label, values, played_total, remaining = row
+            table.add_row(label, *values, played_total, remaining)
 
     console.print(table)
+    return rows
+

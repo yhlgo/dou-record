@@ -19,8 +19,9 @@ DIZHU_REGIONS = [
     ("dizhu_right", "右边剩余张数"),
 ]
 
-# pick 时依次框选全部区域（4 牌区 + 2 剩余张数区）
+# pick 时依次框选全部区域（4 牌区 + 2 剩余张数区 + 记牌器浮层位置）
 REGION_DEFS = CARD_REGIONS + DIZHU_REGIONS
+PICK_DEFS = REGION_DEFS + [("overlay", "记牌器浮层位置")]
 
 
 def region_rect(img, frac: dict) -> tuple[int, int, int, int]:
@@ -44,7 +45,7 @@ def crop_region(img, frac: dict):
 
 
 def pick_regions(img, existing: dict | None) -> dict:
-    """GUI 依次框选 4 个区域，返回更新后的 regions 字典（比例值）。
+    """GUI 依次框选各区域，返回更新后的字典（比例值）。
 
     操作：拖动框选 → Enter 确认 → 自动下一个；n 跳过；r 重画；Esc 退出。
     """
@@ -68,7 +69,7 @@ def pick_regions(img, existing: dict | None) -> dict:
 
     def draw() -> None:
         canvas = disp.copy()
-        key, label = REGION_DEFS[idx]
+        key, label = PICK_DEFS[idx]
         old = results.get(key)
         if old:
             ox = int(round(old["left"] * disp_w))
@@ -81,7 +82,7 @@ def pick_regions(img, existing: dict | None) -> dict:
             cv2.rectangle(canvas, (x, y), (x + rw, y + rh), (0, 255, 0), 2)
         cv2.rectangle(canvas, (0, 0), (disp_w, 34), (0, 0, 0), -1)
         cv2.putText(
-            canvas, f"[{idx + 1}/{len(REGION_DEFS)}] {label}",
+            canvas, f"[{idx + 1}/{len(PICK_DEFS)}] {label}",
             (8, 23), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2,
         )
         cv2.putText(
@@ -107,14 +108,14 @@ def pick_regions(img, existing: dict | None) -> dict:
     cv2.setMouseCallback(win, on_mouse)
 
     try:
-        while idx < len(REGION_DEFS):
+        while idx < len(PICK_DEFS):
             if idx != announced:
                 announced = idx
-                print(f"\n[{idx + 1}/{len(REGION_DEFS)}] 请框选：{REGION_DEFS[idx][1]}")
+                print(f"\n[{idx + 1}/{len(PICK_DEFS)}] 请框选：{PICK_DEFS[idx][1]}")
             draw()
             key = cv2.waitKey(30) & 0xFF
             if key in (13, 32):  # Enter / Space 确认
-                k, label = REGION_DEFS[idx]
+                k, label = PICK_DEFS[idx]
                 if rect and rect[2] >= 2 and rect[3] >= 2:
                     x, y, rw, rh = rect
                     results[k] = {

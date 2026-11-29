@@ -10,6 +10,14 @@ DEFAULT_CONFIG: dict = {
     "window": {"title": ""},
     "capture": {"x": None, "y": None, "width": None, "height": None},
     "monitor": {"interval": 1.0, "confirm_frames": 2},
+    "overlay": {
+        "enabled": True,
+        "left": 0.02,
+        "top": 0.55,
+        "width": 0.34,
+        "height": 0.30,
+        "font_size": 10,
+    },
     "matcher": {
         "templates_dir": "templates",
         "threshold": 0.7,
