@@ -145,6 +145,9 @@ def cmd_calibrate(args: argparse.Namespace, cfg: dict) -> None:
         frac = cfg["regions"].get(key)
         if not frac:
             continue
+        if key == "bottom" and meta.get("bottom_cards"):
+            bottom_ranks = list(meta["bottom_cards"])
+            continue  # 底牌区已记录，不再做模板匹配
         sub, ox, oy = crop_region(img, frac)
         detections = matcher.detect(sub)
         detections = sorted(detections, key=lambda d: d[2])  # 按 x 坐标从左到右
@@ -349,9 +352,23 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
     last_crop: dict = {}
     last_ranks: dict = {}
     last_dizhu: dict = {}
-    bottom_img = None
+    prev_my_hand = None
+    zone_bomb: dict[str, bool] = {}
+    skip_frames_left = 0
+    skip_frames_total = 0
+    skip_announced = False
+    bomb_skip_seconds = 1.0
     try:
         while True:
+            # 炸弹动画期间出牌区会反复重绘：跳过这 1 秒的帧，抓图线程照常采集，只是不识别
+            if skip_frames_left > 0:
+                if not skip_announced:
+                    print(f"检测到炸弹，跳过 1 秒的帧（{skip_frames_total} 帧）…")
+                    skip_announced = True
+                img = grabber.latest()  # 取到最新帧后直接丢弃
+                skip_frames_left -= 1
+                time.sleep(interval)
+                continue
             img = grabber.latest()
             if img is None:
                 time.sleep(0.05)
@@ -365,8 +382,8 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                 if not frac:
                     continue
                 sub, ox, oy = crop_region(img, frac)
-                # 帧差预筛只用于手牌区；出牌区/底牌区每帧识别，避免漏出牌
-                if key == "my_hand" and not img_changed(last_crop.get(key), sub):
+                # 对局中：手牌区没变化才沿用上次；开局不预筛，确保识别
+                if meta.get("in_game") and key == "my_hand" and not img_changed(last_crop.get(key), sub):
                     ranks = last_ranks.get(key, [])
                 else:
                     detections = matcher.detect(sub)
@@ -396,9 +413,28 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                             for rk, c in (cur - prev_zones.get(key, Counter())).items():
                                 acc[rk] = acc.get(rk, 0) + c
                         prev_zones[key] = cur
-                if key == "bottom":
-                    bottom_img = sub
                 zone_ranks[key] = ranks
+
+            # 炸弹检测：出牌区新出现 4 张同点数/王炸，或我手牌一下少 4 张同点数/大小王
+            bomb = False
+            for zkey in ("plays_left", "plays_right"):
+                zc = Counter(zone_ranks.get(zkey, []))
+                now_bomb = any(v >= 4 for v in zc.values()) or (
+                    zc.get("小王", 0) > 0 and zc.get("大王", 0) > 0
+                )
+                if now_bomb and not zone_bomb.get(zkey):
+                    bomb = True
+                zone_bomb[zkey] = now_bomb
+            if prev_my_hand is not None:
+                # 大小王可能分两帧离手，任一张王离手就按炸弹处理
+                gone = prev_my_hand - Counter(my_hand_ranks)
+                if any(v >= 4 for v in gone.values()) or gone.get("小王") or gone.get("大王"):
+                    bomb = True
+            prev_my_hand = Counter(my_hand_ranks)
+            if bomb:
+                skip_frames_total = max(1, round(bomb_skip_seconds / interval))
+                skip_frames_left = skip_frames_total
+                skip_announced = False
 
             # 所有牌区均为空 → 视作换局/结束，自动重置
             if all(not zone_ranks.get(key) for key, _ in CARD_REGIONS):
@@ -415,6 +451,9 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                 last_crop = {}
                 last_ranks = {}
                 last_dizhu = {}
+                prev_my_hand = None
+                zone_bomb = {}
+                skip_frames_left = 0
                 clear()
                 print("（牌区均为空，已自动重置，等待新一局）")
                 time.sleep(interval)
@@ -434,7 +473,8 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                         if not frac:
                             continue
                         sub, ox, oy = crop_region(img, frac)
-                        if img_changed(last_crop.get(key), sub):
+                        # 对局中地主区没变化才沿用上次；开局不预筛
+                        if (not meta.get("in_game")) or img_changed(last_crop.get(key), sub):
                             n = matcher.read_initial_count(sub)
                             last_crop[key] = sub.copy()
                             last_dizhu[key] = n
