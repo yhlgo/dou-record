@@ -2,6 +2,8 @@
 __pycache__/
 *.pyc
 state.json
+config.yaml
+templates/
 capture_preview.png
 ocr_preview.png
 match_preview.png
