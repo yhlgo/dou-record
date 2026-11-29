@@ -426,9 +426,10 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                     bomb = True
                 zone_bomb[zkey] = now_bomb
             if prev_my_hand is not None:
-                # 大小王可能分两帧离手，任一张王离手就按炸弹处理
                 gone = prev_my_hand - Counter(my_hand_ranks)
-                if any(v >= 4 for v in gone.values()) or gone.get("小王") or gone.get("大王"):
+                if any(v >= 4 for v in gone.values()):
+                    bomb = True
+                if gone.get("小王", 0) + gone.get("大王", 0) >= 2:
                     bomb = True
             prev_my_hand = Counter(my_hand_ranks)
             if bomb:
