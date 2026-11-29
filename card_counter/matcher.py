@@ -47,9 +47,9 @@ class Matcher:
             scaled = []
             for scale in self.scales:
                 if scale != 1.0:
-                    t = cv2.resize(
-                        tmpl, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA
-                    )
+                    th = max(1, int(tmpl.shape[0] * scale))
+                    tw = max(1, int(tmpl.shape[1] * scale))
+                    t = cv2.resize(tmpl, (tw, th), interpolation=cv2.INTER_AREA)
                 else:
                     t = tmpl
                 # 缩放后过小的模板信息量太少，会到处凑假高分，直接丢弃
