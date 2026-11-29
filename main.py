@@ -136,6 +136,7 @@ def cmd_calibrate(args: argparse.Namespace, cfg: dict) -> None:
 
     deck, players_played, meta = load_state(cfg["state"]["file"])
     my_hand_ranks: list[str] = []
+    bottom_ranks: list[str] = []
 
     annotated = img.copy()
     print(f"\n模板匹配结果（阈值 {matcher.threshold}）：")
@@ -151,13 +152,16 @@ def cmd_calibrate(args: argparse.Namespace, cfg: dict) -> None:
         if key == "my_hand":
             ranks = sort_ranks_desc(ranks)
             my_hand_ranks = ranks
+        if key == "bottom":
+            bottom_ranks = list(ranks)
         if key in ("plays_left", "plays_right"):
             # 累计该出牌区已出的牌（取历史最大，避免重复计数）
             acc = players_played.setdefault(key, {})
             for rk, c in Counter(ranks).items():
                 acc[rk] = max(acc.get(rk, 0), c)
         found_any = found_any or bool(detections)
-        print(f"  [{label}] {ranks if ranks else '（无）'}")
+        if key != "bottom":
+            print(f"  [{label}] {ranks if ranks else '（无）'}")
         for rank, score, dx, dy, tw, th in detections:
             cv2.rectangle(
                 annotated, (ox + dx, oy + dy), (ox + dx + tw, oy + dy + th),
@@ -213,6 +217,25 @@ def cmd_calibrate(args: argparse.Namespace, cfg: dict) -> None:
         if meta["dizhu"]:
             print(f"  → 地主已确定并保存：{meta['dizhu']}")
 
+    # 地主确定时记录底牌 3 张，并按地主已出判断是否打出
+    if meta.get("dizhu") and not meta.get("bottom_cards"):
+        if bottom_ranks:
+            meta["bottom_cards"] = list(bottom_ranks)
+            meta["bottom_played"] = [False] * len(bottom_ranks)
+    if meta.get("dizhu") and meta.get("bottom_cards"):
+        if meta["dizhu"] in ("left", "right"):
+            bpool = Counter(players_played.get("plays_" + meta["dizhu"], {}))
+        else:
+            bpool = Counter(meta.get("my_initial") or my_hand_ranks) - Counter(my_hand_ranks)
+        bflags = []
+        for rk in meta["bottom_cards"]:
+            if bpool.get(rk, 0) > 0:
+                bflags.append(True)
+                bpool[rk] -= 1
+            else:
+                bflags.append(False)
+        meta["bottom_played"] = bflags
+
     # 出牌区有任何变化 → 记录为对局中
     has_play = bool(players_played.get("plays_left")) or bool(players_played.get("plays_right"))
     if has_play and not meta.get("in_game"):
@@ -238,7 +261,14 @@ def cmd_calibrate(args: argparse.Namespace, cfg: dict) -> None:
             if diff > 0:
                 my_played[rank] = diff
 
-    from card_counter.display import render_players_played
+    from card_counter.display import RANK_DISPLAY, console, render_players_played
+
+    if meta.get("bottom_cards"):
+        bc_disp = []
+        for rk, fl in zip(meta["bottom_cards"], meta.get("bottom_played") or []):
+            d = RANK_DISPLAY.get(rk, rk)
+            bc_disp.append(f"[strike]{d}[/strike]" if fl else d)
+        console.print("底牌：" + " ".join(bc_disp))
 
     print()
     render_players_played(
@@ -272,7 +302,12 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
     import cv2
 
     from card_counter.capture import Capture, FrameGrabber
-    from card_counter.display import others_remaining_dict, render_players_played
+    from card_counter.display import (
+        RANK_DISPLAY,
+        console,
+        others_remaining_dict,
+        render_players_played,
+    )
     from card_counter.matcher import Matcher
     from card_counter.regions import CARD_REGIONS, DIZHU_REGIONS, crop_region
     from card_counter.state import load_state
@@ -314,6 +349,7 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
     last_crop: dict = {}
     last_ranks: dict = {}
     last_dizhu: dict = {}
+    bottom_img = None
     try:
         while True:
             img = grabber.latest()
@@ -323,6 +359,8 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
             zone_ranks: dict[str, list[str]] = {}
             my_hand_ranks: list[str] = []
             for key, label in CARD_REGIONS:
+                if key == "bottom":
+                    continue  # 底牌区只在确定地主时单独识别一次
                 frac = cfg["regions"].get(key)
                 if not frac:
                     continue
@@ -358,6 +396,8 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
                             for rk, c in (cur - prev_zones.get(key, Counter())).items():
                                 acc[rk] = acc.get(rk, 0) + c
                         prev_zones[key] = cur
+                if key == "bottom":
+                    bottom_img = sub
                 zone_ranks[key] = ranks
 
             # 所有牌区均为空 → 视作换局/结束，自动重置
@@ -366,7 +406,7 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
 
                 deck = Deck()
                 players_played = {}
-                meta = {"dizhu": None, "in_game": False, "history": [], "my_initial": None}
+                meta = {"dizhu": None, "in_game": False, "history": [], "my_initial": None, "bottom_cards": None, "bottom_played": []}
                 save_state(cfg["state"]["file"], deck, players_played, meta)
                 last_snapshot = None
                 last_record = None
@@ -413,6 +453,32 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
             if players_played.get("plays_left") or players_played.get("plays_right"):
                 meta["in_game"] = True
 
+            # 地主确定时单独识别一次底牌区（之后不再每帧识别底牌区）
+            if meta.get("dizhu") and not meta.get("bottom_cards"):
+                bfrac = cfg["regions"].get("bottom")
+                if bfrac:
+                    sub_b, _, _ = crop_region(img, bfrac)
+                    bc = [r for r, *_ in sorted(matcher.detect(sub_b), key=lambda d: d[2])]
+                    if bc:
+                        meta["bottom_cards"] = bc
+                        meta["bottom_played"] = [False] * len(bc)
+
+            # 底牌已打判断：地主已出里逐点数扣除，标记底牌是否打出
+            if meta.get("dizhu") and meta.get("bottom_cards"):
+                if meta["dizhu"] in ("left", "right"):
+                    pool = Counter(players_played.get("plays_" + meta["dizhu"], {}))
+                else:
+                    init_c = Counter(meta.get("my_initial") or my_hand_ranks)
+                    pool = init_c - Counter(my_hand_ranks)
+                flags = []
+                for rk in meta["bottom_cards"]:
+                    if pool.get(rk, 0) > 0:
+                        flags.append(True)
+                        pool[rk] -= 1
+                    else:
+                        flags.append(False)
+                meta["bottom_played"] = flags
+
             snapshot = snapshot_of(zone_ranks, my_hand_ranks, pos_initial)
             if snapshot == last_snapshot:
                 time.sleep(interval)
@@ -438,8 +504,16 @@ def cmd_run(args: argparse.Namespace, cfg: dict) -> None:
             print("========== 实时识别（Ctrl+C 停止）==========")
             print(f"\n模板匹配结果（阈值 {matcher.threshold}）：")
             for key, label in CARD_REGIONS:
+                if key == "bottom":
+                    continue
                 ranks = zone_ranks.get(key, [])
                 print(f"  [{label}] {ranks if ranks else '（无）'}")
+            if meta.get("bottom_cards"):
+                bc_disp = []
+                for rk, fl in zip(meta["bottom_cards"], meta.get("bottom_played") or []):
+                    d = RANK_DISPLAY.get(rk, rk)
+                    bc_disp.append(f"[strike] {d} [/strike]" if fl else d)
+                console.print("  [底牌区] " + " ".join(bc_disp))
 
             if saved_dizhu:
                 print(f"\n地主（已保存）：{saved_dizhu}")

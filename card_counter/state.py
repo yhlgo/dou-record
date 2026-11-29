@@ -36,7 +36,7 @@ def load_state(path: str) -> tuple[Deck, dict[str, dict[str, int]], dict]:
     """读取牌堆、各玩家已出牌累计，以及地主/对局状态。"""
     deck = Deck()
     players_played: dict[str, dict[str, int]] = {}
-    meta = {"dizhu": None, "in_game": False, "history": [], "my_initial": None}
+    meta = {"dizhu": None, "in_game": False, "history": [], "my_initial": None, "bottom_cards": None, "bottom_played": []}
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -49,6 +49,8 @@ def load_state(path: str) -> tuple[Deck, dict[str, dict[str, int]], dict]:
         meta["in_game"] = bool(data.get("in_game", False))
         meta["history"] = data.get("history", []) or []
         meta["my_initial"] = data.get("my_initial")
+        meta["bottom_cards"] = data.get("bottom_cards")
+        meta["bottom_played"] = data.get("bottom_played", []) or []
     return deck, players_played, meta
 
 
@@ -62,6 +64,8 @@ def save_state(path: str, deck: Deck, players_played: dict[str, dict[str, int]],
                 "in_game": meta.get("in_game", False),
                 "history": meta.get("history", []),
                 "my_initial": meta.get("my_initial"),
+                "bottom_cards": meta.get("bottom_cards"),
+                "bottom_played": meta.get("bottom_played", []),
             },
             f, ensure_ascii=False, indent=2,
         )
