@@ -13,7 +13,7 @@ from .display import RANK_DISPLAY
 # 透明色键：浮层里这个颜色的像素会被抠掉，只剩表格线与文字可见
 KEY_COLOR = "#010203"
 BORDER_COLOR = "#8b93a1"
-BG_COLOR = "#f2f2f2"
+BG_COLOR = "#ffe9f0"
 TEXT_COLOR = "#000000"
 RED_COLOR = "#ff0000"
 PRED_RED_CODE = 5  # 余牌预测概率码大于该值（>50%）显示红色
@@ -113,16 +113,18 @@ class Overlay:
         return TEXT_COLOR
 
     def _fit(self, table: list) -> tuple[tkfont.Font, int, list[float]]:
-        """按文字实际宽度排版：字号在装不下时逐级缩小，保证表格边框能包住所有文字。"""
+        """按文字实际宽度排版：表头用粗体，字号在装不下时逐级缩小，保证边框包住所有文字。"""
         avail_w = self.w - 6
         avail_h = self.h - 6
         size = self.font_size
         while True:
             font = tkfont.Font(family=FONT_FAMILY, size=size)
-            line_h = font.metrics("linespace") + CELL_PAD_Y
+            bold = tkfont.Font(family=FONT_FAMILY, size=size, weight="bold")
+            line_h = max(font.metrics("linespace"), bold.metrics("linespace")) + CELL_PAD_Y
             widths = [
-                max(font.measure(row[i]) for row in table) + CELL_PAD_X
-                for i in range(len(table[0]))
+                max((bold if i == 0 else font).measure(row[j]) for i, row in enumerate(table))
+                + CELL_PAD_X
+                for j in range(len(table[0]))
             ]
             if size <= MIN_FONT_SIZE or (
                 sum(widths) <= avail_w and line_h * len(table) <= avail_h
@@ -134,7 +136,7 @@ class Overlay:
         edges = [3.0]
         for width in widths:
             edges.append(edges[-1] + width * scale)
-        return font, line_h, edges
+        return font, bold, line_h, edges
 
     def update(self, rows: list) -> None:
         """按记牌器行数据重绘浮层表格。"""
@@ -148,7 +150,7 @@ class Overlay:
             label, values, played_total, remaining = row
             table.append([label, *values, played_total, remaining])
 
-        font, line_h, edges = self._fit(table)
+        font, bold, line_h, edges = self._fit(table)
         top = 3
         bottom = top + line_h * len(table)
 
@@ -166,15 +168,16 @@ class Overlay:
         for i, cells in enumerate(table):
             cy = top + i * line_h + line_h / 2
             label = cells[0]
+            cell_font = bold if i == 0 else font
             self.canvas.create_text(
                 edges[0] + CELL_PAD_X / 2, cy, text=label, anchor="w",
-                fill=self._cell_color(label, label), font=font,
+                fill=self._cell_color(label, label), font=cell_font,
             )
             for j, text in enumerate(cells[1:], start=1):
                 cx = (edges[j] + edges[j + 1]) / 2
                 self.canvas.create_text(
                     cx, cy, text=text, anchor="center",
-                    fill=self._cell_color(label, text), font=font,
+                    fill=self._cell_color(label, text), font=cell_font,
                 )
 
         self.root.update()
